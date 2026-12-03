@@ -11,6 +11,7 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -42,7 +43,7 @@ import (
 // Basic utility info
 const (
 	APP  = "lj"
-	VER  = "0.5.0"
+	VER  = "0.5.1"
 	DESC = "Tool for viewing JSON logs"
 )
 
@@ -320,6 +321,10 @@ func readDataStream(source *os.File, filters Filters) {
 		line, err := r.ReadString('\n')
 
 		if err != nil {
+			if err == io.EOF {
+				break
+			}
+
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
