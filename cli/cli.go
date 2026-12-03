@@ -10,6 +10,7 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -314,22 +315,25 @@ func readData(source *os.File, filters Filters) {
 
 // readDataStream reads stream of data from given source
 func readDataStream(source *os.File, filters Filters) {
+	defer source.Close()
+
 	r := bufio.NewReader(source)
 	lastPrint := time.Now()
 
-	for {
-		line, err := r.ReadString('\n')
-
-		if err != nil {
-			if err == io.EOF {
-				break
-			}
-
-			time.Sleep(50 * time.Millisecond)
-			continue
+	if !options.GetB(OPT_NO_PAGER) {
+		if pager.Setup() == nil {
+			defer pager.Complete()
 		}
+	}
 
+	isStdin := source == os.Stdin
+
+	processLine := func(line string) {
 		line = strings.TrimRight(line, "\r\n")
+
+		if line == "" {
+			return
+		}
 
 		if time.Since(lastPrint) > 30*time.Second {
 			fmtutil.Separator(true, timeutil.Pretty(time.Since(lastPrint)).Short(true))
@@ -337,6 +341,28 @@ func readDataStream(source *os.File, filters Filters) {
 
 		if renderLine(line, filters) {
 			lastPrint = time.Now()
+		}
+	}
+
+	for {
+		line, err := r.ReadString('\n')
+
+		if line != "" {
+			processLine(line)
+		}
+
+		if err != nil {
+			if errors.Is(err, io.EOF) && isStdin {
+				break
+			}
+
+			if !errors.Is(err, io.EOF) {
+				terminal.Error("Read error: %v", err)
+				break
+			}
+
+			time.Sleep(50 * time.Millisecond)
+			continue
 		}
 	}
 }
