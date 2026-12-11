@@ -319,13 +319,6 @@ func readDataStream(source *os.File, filters Filters) {
 
 	r := bufio.NewReader(source)
 	lastPrint := time.Now()
-
-	if !options.GetB(OPT_NO_PAGER) {
-		if pager.Setup() == nil {
-			defer pager.Complete()
-		}
-	}
-
 	isStdin := source == os.Stdin
 
 	processLine := func(line string) {
