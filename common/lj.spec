@@ -6,7 +6,7 @@
 
 Summary:        Tool for viewing JSON logs
 Name:           lj
-Version:        0.5.1
+Version:        0.6.0
 Release:        0%{?dist}
 Group:          Applications/System
 License:        Apache License, Version 2.0
@@ -97,6 +97,12 @@ fi
 ################################################################################
 
 %changelog
+* Mon Dec 14 2026 Anton Novojilov <andy@essentialkaos.com> - 0.6.0-0
+- Added handling of log file rotation/truncation in follow mode
+- Improved follow mode output to mark rotation and truncation with a separator
+- Improved follow mode to wait for a recreated log file
+- Fixed dropping of buffered lines when the log file is truncated
+
 * Thu Dec 03 2026 Anton Novojilov <andy@essentialkaos.com> - 0.5.1-0
 - Stop following log stream and exit on EOF
 - Fixed bug with skipping last line in follow mode
