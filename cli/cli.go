@@ -44,7 +44,7 @@ import (
 // Basic utility info
 const (
 	APP  = "lj"
-	VER  = "0.5.1"
+	VER  = "0.6.0"
 	DESC = "Tool for viewing JSON logs"
 )
 
@@ -76,6 +76,18 @@ const (
 	TYPE_BOOL
 	TYPE_NIL
 )
+
+// ////////////////////////////////////////////////////////////////////////////////// //
+
+// States of data source in follow mode
+const (
+	STATE_UNCHANGED uint8 = iota
+	STATE_ROTATED
+	STATE_TRUNCATED
+)
+
+// STATE_SEPARATOR_COLOR_TAG is a color tag for state change separators
+const STATE_SEPARATOR_COLOR_TAG = "{c}"
 
 // ////////////////////////////////////////////////////////////////////////////////// //
 
@@ -141,6 +153,12 @@ var typeColors = map[uint8]string{
 	TYPE_NUMBER:  "{*}{#109}",
 	TYPE_NIL:     "{*}{s}",
 	TYPE_BOOL:    "{#74}",
+}
+
+// stateTitles is a map with separator titles for data source state changes
+var stateTitles = map[uint8]string{
+	STATE_ROTATED:   "file rotated",
+	STATE_TRUNCATED: "file truncated",
 }
 
 // strictMode strict mode flag
@@ -315,10 +333,11 @@ func readData(source *os.File, filters Filters) {
 
 // readDataStream reads stream of data from given source
 func readDataStream(source *os.File, filters Filters) {
-	defer source.Close()
+	defer func() { source.Close() }()
 
 	r := bufio.NewReader(source)
 	lastPrint := time.Now()
+	lastCheck := time.Now()
 	isStdin := source == os.Stdin
 
 	processLine := func(line string) {
@@ -338,6 +357,157 @@ func readDataStream(source *os.File, filters Filters) {
 	}
 
 	for {
+		if !isStdin && time.Since(lastCheck) > time.Second {
+			lastCheck = time.Now()
+
+			var state uint8
+
+			source, state = updateSource(source, r, processLine)
+
+			if state != STATE_UNCHANGED {
+				printStateSeparator(state)
+				lastPrint = time.Now()
+			}
+		}
+
+		line, err := r.ReadString('\n')
+
+		if line != "" {
+			processLine(line)
+		}
+
+		if err == nil {
+			continue
+		}
+
+		if !errors.Is(err, io.EOF) {
+			terminal.Error("Read error: %v", err)
+			break
+		}
+
+		if isStdin {
+			break
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// printStateSeparator prints colored separator for data source state change
+func printStateSeparator(state uint8) {
+	colorTag, titleColorTag := fmtutil.SeparatorColorTag, fmtutil.SeparatorTitleColorTag
+
+	fmtutil.SeparatorColorTag = STATE_SEPARATOR_COLOR_TAG
+	fmtutil.SeparatorTitleColorTag = STATE_SEPARATOR_COLOR_TAG
+
+	fmtutil.Separator(true, stateTitles[state])
+
+	fmtutil.SeparatorColorTag = colorTag
+	fmtutil.SeparatorTitleColorTag = titleColorTag
+}
+
+// updateSource checks state of source file and returns updated source if file
+// was rotated or truncated
+func updateSource(
+	source *os.File, r *bufio.Reader, processLine func(string),
+) (*os.File, uint8) {
+	fdInfo, err := source.Stat()
+
+	if err != nil {
+		terminal.Error("Can't get info about file: %v", err)
+		return source, STATE_UNCHANGED
+	}
+
+	pathInfo, err := os.Stat(source.Name())
+
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			terminal.Error("Can't get info about file: %v", err)
+		}
+
+		return source, STATE_UNCHANGED
+	}
+
+	// Path exists and points to the same file, but file can be truncated
+	// (copytruncate rotation)
+	if os.SameFile(fdInfo, pathInfo) {
+		return checkTruncation(source, r, pathInfo, processLine)
+	}
+
+	// Only regular files can be followed (opening directory or fifo can lead
+	// to read error or hang)
+	if !pathInfo.Mode().IsRegular() {
+		return source, STATE_UNCHANGED
+	}
+
+	return reopenSource(source, r, processLine)
+}
+
+// checkTruncation checks if file was truncated (copytruncate rotation) and
+// rewinds it to the beginning
+func checkTruncation(
+	source *os.File, r *bufio.Reader, pathInfo os.FileInfo, processLine func(string),
+) (*os.File, uint8) {
+	pos, err := source.Seek(0, io.SeekCurrent)
+
+	if err != nil || pathInfo.Size() >= pos {
+		return source, STATE_UNCHANGED
+	}
+
+	// Lines read from the file but not passed to process line function yet
+	// must be printed before file is rewound
+	flushBuffered(r, processLine)
+
+	_, err = source.Seek(0, io.SeekStart)
+
+	if err != nil {
+		terminal.Error("Can't rewind file: %v", err)
+		return source, STATE_UNCHANGED
+	}
+
+	r.Reset(source)
+
+	return source, STATE_TRUNCATED
+}
+
+// flushBuffered passes lines buffered by reader to process line function
+func flushBuffered(r *bufio.Reader, processLine func(string)) {
+	size := r.Buffered()
+
+	if size == 0 {
+		return
+	}
+
+	data, err := r.Peek(size)
+
+	if err != nil {
+		return
+	}
+
+	for _, line := range strings.SplitAfter(string(data), "\n") {
+		processLine(line)
+	}
+
+	r.Discard(size)
+}
+
+// reopenSource opens new file for reading, prints remaining data from rotated
+// file and returns source of new file
+func reopenSource(
+	source *os.File, r *bufio.Reader, processLine func(string),
+) (*os.File, uint8) {
+	newSource, err := os.OpenFile(source.Name(), os.O_RDONLY, 0)
+
+	if err != nil {
+		terminal.Error("Can't open file for reading: %v", err)
+		return source, STATE_UNCHANGED
+	}
+
+	// Data written to a rotated file must be printed before switching to a
+	// new file. Draining also handles case when writer still holds descriptor
+	// of rotated file: new file stays empty, so records are read from rotated
+	// file until writer reopens log
+	for {
 		line, err := r.ReadString('\n')
 
 		if line != "" {
@@ -345,19 +515,15 @@ func readDataStream(source *os.File, filters Filters) {
 		}
 
 		if err != nil {
-			if errors.Is(err, io.EOF) && isStdin {
-				break
-			}
-
-			if !errors.Is(err, io.EOF) {
-				terminal.Error("Read error: %v", err)
-				break
-			}
-
-			time.Sleep(50 * time.Millisecond)
-			continue
+			break
 		}
 	}
+
+	source.Close()
+
+	r.Reset(newSource)
+
+	return newSource, STATE_ROTATED
 }
 
 // renderLine renders log line
