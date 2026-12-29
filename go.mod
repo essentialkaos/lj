@@ -3,8 +3,8 @@ module github.com/essentialkaos/lj
 go 1.26.0
 
 require (
-	github.com/essentialkaos/ek/v14 v14.6.5
-	github.com/tidwall/gjson v1.21.3
+	github.com/essentialkaos/ek/v14 v14.8.0
+	github.com/tidwall/gjson v1.22.0
 )
 
 require (
